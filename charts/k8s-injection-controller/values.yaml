@@ -168,7 +168,9 @@ sdkConfig:
   # attributes. Don't set service.* in attributes; it overrides attributes_list.
   # Java agent extensions wired through autoconfigure are not applied under a
   # config file. Containers that already set OTEL_CONFIG_FILE keep their own.
-  # Limit: 64 KiB.
+  # Containers whose envFrom prefix could supply OTEL_CONFIG_FILE also keep
+  # their own settings. The webhook warns when it skips them.
+  # Limit: 64 KiB, subject to the remaining Pod annotation budget.
   # Example:
   #   configFile: |
   #     file_format: "1.2"

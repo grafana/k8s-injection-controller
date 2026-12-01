@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/grafana/beyla-k8s-injector/internal/config"
 	"github.com/grafana/beyla-k8s-injector/internal/registry"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -204,6 +207,96 @@ func TestDefaultDeliversConfigFileInBothInjectionModes(t *testing.T) {
 			rule, _, _ := matchAll().Match(registry.PodInfo{Namespace: outcomeTestNS, Name: pod.Name})
 			if pod.Annotations[InjectedAnnotation] == config.PodConfigHash(&without, &rule.Config) {
 				t.Fatal("hash does not include the config file")
+			}
+		})
+	}
+}
+
+func TestConfigFileEnvFrom(t *testing.T) {
+	meta := &metav1.ObjectMeta{}
+	spec := &corev1.PodSpec{Containers: []corev1.Container{
+		{Name: "configmap", EnvFrom: []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{}}}},
+		{Name: "secret", EnvFrom: []corev1.EnvFromSource{{Prefix: "OTEL_", SecretRef: &corev1.SecretEnvSource{}}}},
+		{Name: "other", EnvFrom: []corev1.EnvFromSource{{Prefix: "APP_", SecretRef: &corev1.SecretEnvSource{}}}},
+	}}
+	before := spec.DeepCopy()
+	warnings := configMutator(testConfigFile).reconcileConfigFile(meta, spec)
+	require.Len(t, warnings, 2)
+	require.Contains(t, warnings[0], "configmap")
+	require.Contains(t, warnings[1], "secret")
+	require.Equal(t, before.Containers[:2], spec.Containers[:2])
+	assertConfigFileApplied(t, meta, &spec.Containers[2])
+}
+
+func TestConfigFileCleanupWithUnmanagedMount(t *testing.T) {
+	for _, kind := range []string{"app", "sidecar", "init", "ephemeral"} {
+		t.Run(kind, func(t *testing.T) {
+			meta := &metav1.ObjectMeta{}
+			spec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}
+			pm := configMutator(testConfigFile)
+			require.Empty(t, pm.reconcileConfigFile(meta, spec))
+			mounts := []corev1.VolumeMount{{Name: configFileVolumeName, MountPath: "/extra"}}
+			switch kind {
+			case "app":
+				spec.Containers[0].VolumeMounts = append(spec.Containers[0].VolumeMounts, mounts...)
+			case "sidecar":
+				spec.Containers = append(spec.Containers, corev1.Container{Name: "sidecar", VolumeMounts: mounts})
+			case "init":
+				spec.InitContainers = []corev1.Container{{Name: "init", VolumeMounts: mounts}}
+			case "ephemeral":
+				spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", VolumeMounts: mounts}}}
+			}
+			before, annotations := spec.DeepCopy(), meta.DeepCopy()
+			pm.Cfg.ConfigFile = ""
+			require.NotEmpty(t, pm.reconcileConfigFile(meta, spec))
+			require.Equal(t, before, spec)
+			require.Equal(t, annotations, meta)
+		})
+	}
+}
+
+func TestDefaultConfigFileAnnotationBudget(t *testing.T) {
+	pm := configMutator(testConfigFile)
+	pm.Cfg.ImageVersion = "test"
+	pm.Cfg.SetDefaults()
+	d := &PodCustomDefaulter{Registry: matchAll(), Mutator: pm}
+
+	pod := outcomePod("app", nil, nil)
+	require.NoError(t, d.Default(context.Background(), pod))
+	require.Contains(t, pod.Annotations, configFileAnnotation)
+	available := apivalidation.TotalAnnotationSizeLimitB - len("padding")
+	for key, value := range pod.Annotations {
+		available -= len(key) + len(value)
+	}
+	for _, tc := range []struct {
+		name      string
+		padding   int
+		sdk, file bool
+	}{
+		{"exactly at limit", available, true, true},
+		{"one byte over", available + 1, true, false},
+		{"no room for SDK marker", apivalidation.TotalAnnotationSizeLimitB - len("padding"), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := outcomePod("app", nil, map[string]string{"padding": strings.Repeat("x", tc.padding)})
+			before := pod.DeepCopy()
+			warnings := &admissionWarningCollector{}
+			ctx := context.WithValue(context.Background(), admissionWarningContextKey{}, warnings)
+			require.NoError(t, d.Default(ctx, pod))
+			require.NoError(t, apivalidation.ValidateAnnotationsSize(pod.Annotations))
+			require.Equal(t, tc.sdk, pod.Annotations[InjectedAnnotation] != "")
+			require.Equal(t, tc.file, pod.Annotations[configFileAnnotation] != "")
+			require.Equal(t, tc.file, pod.Annotations[configFileOwnershipAnnotation] != "")
+			_, hasEnv := findEnvVar(&pod.Spec.Containers[0], configFileEnv)
+			require.Equal(t, tc.file, hasEnv)
+			if !tc.file {
+				require.NotEmpty(t, warnings.warnings)
+				for _, v := range pod.Spec.Volumes {
+					require.NotEqual(t, configFileVolumeName, v.Name)
+				}
+			}
+			if !tc.sdk {
+				require.Equal(t, before, pod)
 			}
 		})
 	}

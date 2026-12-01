@@ -15,6 +15,7 @@ import (
 
 	"github.com/grafana/beyla-k8s-injector/internal/config"
 	corev1 "k8s.io/api/core/v1"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -36,6 +37,7 @@ type RequestRecorder interface {
 // Outcome values for beyla_sdk_injection_requests_total. They live here
 // (not in metrics package) to avoid import cycle (see RequestRecorder).
 const (
+	OutcomeAnnotationLimit     = "annotation_limit"
 	OutcomeSuccess             = "success"
 	OutcomeNoMatchingSelector  = "no_matching_selector"
 	OutcomeNoSDKConfig         = "no_sdk_config"
@@ -148,23 +150,30 @@ func (d *PodCustomDefaulter) Default(ctx context.Context, obj *corev1.Pod) error
 
 	// Mounts the volume as an image on k8s 1.35+, or as an ephemeral emptyDir
 	// volume on older k8s.
-	mutator.mountVolume(&obj.Spec)
-	for i := range obj.Spec.Containers {
-		mutator.instrumentContainer(&obj.ObjectMeta, &obj.Spec.Containers[i], rule.Config.Env, spanMetrics)
+	updated := obj.DeepCopy()
+	mutator.mountVolume(&updated.Spec)
+	for i := range updated.Spec.Containers {
+		mutator.instrumentContainer(&updated.ObjectMeta, &updated.Spec.Containers[i], rule.Config.Env, spanMetrics)
 	}
-	warnings := mutator.reconcileJavaExtensions(&obj.ObjectMeta, &obj.Spec, rule.Config.Env)
-	warnings = append(warnings, mutator.reconcileConfigFile(&obj.ObjectMeta, &obj.Spec)...)
-	addAdmissionWarnings(ctx, obj, warnings)
+	if updated.Annotations == nil {
+		updated.Annotations = map[string]string{}
+	}
+	updated.Annotations[InjectedAnnotation] = wantHash
+
+	warnings := mutator.reconcileJavaExtensions(&updated.ObjectMeta, &updated.Spec, rule.Config.Env)
+	warnings = append(warnings, mutator.reconcileConfigFile(&updated.ObjectMeta, &updated.Spec)...)
 	// Init containers are intentionally left uninstrumented.
 	// Add the copy init container if we are running on k8s older than 1.35.
 	// If InjectionModeImage is used, this is a no-op.
-	mutator.addCopyInitContainerIfNeeded(&obj.Spec)
+	mutator.addCopyInitContainerIfNeeded(&updated.Spec)
 
-	if obj.Annotations == nil {
-		obj.Annotations = map[string]string{}
+	if err := apivalidation.ValidateAnnotationsSize(updated.Annotations); err != nil {
+		addAdmissionWarnings(ctx, obj, append(warnings, "Skipped SDK injection: "+err.Error()))
+		d.recordOutcome(info, OutcomeAnnotationLimit)
+		return nil
 	}
-	obj.Annotations[InjectedAnnotation] = wantHash
-
+	*obj = *updated
+	addAdmissionWarnings(ctx, obj, warnings)
 	podlog.Info("instrumented pod", "namespace", obj.Namespace, "name", obj.Name)
 	d.recordOutcome(info, OutcomeSuccess)
 	return nil
