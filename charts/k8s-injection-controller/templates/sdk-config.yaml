@@ -19,6 +19,10 @@ data:
     injection_mode: {{ $sdk.injectionMode }}
     java_extension_images:
       {{- toYaml $sdk.javaExtensionImages | nindent 6 }}
+    {{- with $sdk.configFile }}
+    config_file: |
+      {{- . | trimSuffix "\n" | nindent 6 }}
+    {{- end }}
     propagators:
       {{- toYaml $sdk.propagators | nindent 6 }}
     export:

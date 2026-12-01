@@ -286,6 +286,10 @@ func main() {
 	}
 
 	sdkConfig.SetDefaults()
+	if err := sdkConfig.Validate(); err != nil {
+		setupLog.Error(err, "Invalid SDK config file", "path", configPath)
+		os.Exit(1)
+	}
 
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {

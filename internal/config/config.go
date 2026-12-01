@@ -3,6 +3,7 @@ package config
 import (
 	"encoding"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 
 	bservices "github.com/grafana/beyla/v3/pkg/services"
 	"github.com/grafana/beyla/v3/pkg/webhook/configmap"
+	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/version"
 )
 
@@ -55,6 +57,12 @@ type SDKInject struct {
 	// read-only using Kubernetes ImageVolumeSource and require image-volume
 	// support; init-container mode is not supported.
 	JavaExtensionImages []string `yaml:"java_extension_images"`
+	// ConfigFile is an OpenTelemetry declarative configuration document
+	// delivered to every injected container through a pod annotation and a
+	// downward-API volume, and selected with OTEL_CONFIG_FILE. Under a config
+	// file SDKs ignore the env vars Beyla injects, so the document should
+	// reference them, e.g. ${OTEL_EXPORTER_OTLP_ENDPOINT}.
+	ConfigFile string `yaml:"config_file"`
 	// Resource attributes related settings
 	Resources configmap.SDKResource `yaml:"resources"`
 	// List of enabled SDK auto-instrumentations. Can be used to disable specific
@@ -68,6 +76,10 @@ type SDKInject struct {
 	// Enables injection debugging
 	Debug bool `yaml:"debug"`
 }
+
+// MaxConfigFileBytes bounds ConfigFile. It travels as a pod annotation,
+// and all annotations on an object share a 256 KiB limit.
+const MaxConfigFileBytes = 64 * 1024
 
 const DefaultImageVolumeRoot = "ghcr.io/grafana/beyla/inject-sdk-image"
 
@@ -92,6 +104,24 @@ func (s *SDKInject) SetDefaults() {
 			}
 		}
 	}
+}
+
+// Validate reports configuration that cannot be applied to pods.
+func (s *SDKInject) Validate() error {
+	if s.ConfigFile == "" {
+		return nil
+	}
+	if len(s.ConfigFile) > MaxConfigFileBytes {
+		return fmt.Errorf("config_file is %d bytes, limit is %d", len(s.ConfigFile), MaxConfigFileBytes)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(s.ConfigFile), &doc); err != nil {
+		return fmt.Errorf("config_file is not a YAML mapping: %w", err)
+	}
+	if _, ok := doc["file_format"]; !ok {
+		return errors.New("config_file has no file_format")
+	}
+	return nil
 }
 
 func (s *SDKInject) ImageVolumePath() string {
@@ -201,6 +231,12 @@ func PodConfigHash(cfg *SDKInject, match *configmap.RuleConfig) string {
 	for _, image := range cfg.JavaExtensionImages {
 		accum.Write([]byte{0})
 		accum.Write([]byte(image))
+	}
+	// Only hashed when set, so enabling the feature doesn't restart every
+	// instrumented workload on upgrade.
+	if cfg.ConfigFile != "" {
+		accum.Write([]byte{1})
+		accum.Write([]byte(cfg.ConfigFile))
 	}
 
 	return strconv.FormatUint(accum.Sum64(), 32)

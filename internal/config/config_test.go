@@ -12,6 +12,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/grafana/beyla/v3/pkg/webhook/configmap"
@@ -102,6 +103,14 @@ func TestPodConfigHash(t *testing.T) {
 		second := PodConfigHash(cfg, &configmap.RuleConfig{Env: []corev1.EnvVar{{Name: JavaExtensionImagesEnv, Value: "example/ext:v2"}}})
 		assert.NotEqual(t, first, second)
 	})
+	t.Run("config file changes hash", func(t *testing.T) {
+		rule := &configmap.RuleConfig{Mode: configmap.ModeInstall}
+		none := PodConfigHash(&SDKInject{ImageVolumeRoot: "foo/sdks", ImageVersion: "3.12"}, rule)
+		first := PodConfigHash(&SDKInject{ImageVolumeRoot: "foo/sdks", ImageVersion: "3.12", ConfigFile: "file_format: \"1.0\"\n"}, rule)
+		second := PodConfigHash(&SDKInject{ImageVolumeRoot: "foo/sdks", ImageVersion: "3.12", ConfigFile: "file_format: \"1.2\"\n"}, rule)
+		assert.NotEqual(t, none, first)
+		assert.NotEqual(t, first, second)
+	})
 	t.Run("no collisions", func(t *testing.T) {
 		history := map[string]struct{}{
 			PodConfigHash(
@@ -123,4 +132,23 @@ func TestPodConfigHash(t *testing.T) {
 			&configmap.RuleConfig{Mode: configmap.ModeInstall})
 		assert.NotContains(t, history, v)
 	})
+}
+
+func TestValidateConfigFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc     string
+		wantErr bool
+	}{
+		"unset":          {doc: ""},
+		"valid":          {doc: "file_format: \"1.0\"\nresource: {}\n"},
+		"not yaml":       {doc: "file_format: [", wantErr: true},
+		"not a mapping":  {doc: "- a\n- b\n", wantErr: true},
+		"no file_format": {doc: "resource: {}\n", wantErr: true},
+		"too large":      {doc: "file_format: \"1.0\"\n#" + strings.Repeat("x", MaxConfigFileBytes), wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := (&SDKInject{ConfigFile: tc.doc}).Validate()
+			assert.Equal(t, tc.wantErr, err != nil, err)
+		})
+	}
 }

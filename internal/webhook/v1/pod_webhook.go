@@ -153,6 +153,7 @@ func (d *PodCustomDefaulter) Default(ctx context.Context, obj *corev1.Pod) error
 		mutator.instrumentContainer(&obj.ObjectMeta, &obj.Spec.Containers[i], rule.Config.Env, spanMetrics)
 	}
 	warnings := mutator.reconcileJavaExtensions(&obj.ObjectMeta, &obj.Spec, rule.Config.Env)
+	warnings = append(warnings, mutator.reconcileConfigFile(&obj.ObjectMeta, &obj.Spec)...)
 	addAdmissionWarnings(ctx, obj, warnings)
 	// Init containers are intentionally left uninstrumented.
 	// Add the copy init container if we are running on k8s older than 1.35.

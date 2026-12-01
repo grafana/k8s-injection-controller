@@ -159,6 +159,35 @@ sdkConfig:
   # OCI image references containing upstream Java agent extension JARs
   # under /extensions. Requires injectionMode: image (Kubernetes 1.35+).
   javaExtensionImages: []
+  # OpenTelemetry declarative configuration delivered to every injected
+  # container as OTEL_CONFIG_FILE (projected from a pod annotation, so it is
+  # visible in the pod spec: reference secrets as ${VAR}, never inline them).
+  # Under a config file SDKs ignore the env vars Beyla and the injector set, so
+  # reference them: ${OTEL_EXPORTER_OTLP_ENDPOINT} for export, and
+  # attributes_list: ${OTEL_RESOURCE_ATTRIBUTES} for service.name and the k8s
+  # attributes. Don't set service.* in attributes; it overrides attributes_list.
+  # Java agent extensions wired through autoconfigure are not applied under a
+  # config file. Containers that already set OTEL_CONFIG_FILE keep their own.
+  # Limit: 64 KiB.
+  # Example:
+  #   configFile: |
+  #     file_format: "1.2"
+  #     resource:
+  #       attributes:
+  #         - name: config.source
+  #           value: ihub-declarative
+  #       attributes_list: ${OTEL_RESOURCE_ATTRIBUTES:-}
+  #     propagator:
+  #       composite:
+  #         - tracecontext:
+  #         - baggage:
+  #     tracer_provider:
+  #       processors:
+  #         - batch:
+  #             exporter:
+  #               otlp_http:
+  #                 endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces
+  configFile: ""
 
 # -- Pod mutating webhook configuration.
 webhook:
