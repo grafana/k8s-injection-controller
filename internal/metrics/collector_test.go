@@ -175,3 +175,41 @@ func TestCollectAggregatesAndExcludesSystemNamespaces(t *testing.T) {
 		t.Fatalf("gauge value = %v, want 2", value)
 	}
 }
+
+func TestClassifyAdmittedPodAfterRuleConfigChanges(t *testing.T) {
+	cfg := config.SDKInject{ImageVolumeRoot: "example/sdk", ImageVersion: "1", ConfigFile: "file_format: '1.2'\n# default"}
+	cfg.SetDefaults()
+	reg := registry.New()
+	setDocument := func(doc string) {
+		rule := configmap.Rule{Selector: configmap.K8sSelector{Namespaces: []services.GlobAttr{services.NewGlob("demo")}}}
+		if doc != "" {
+			rule.Config.Env = configmap.EnvVars{{Name: config.ConfigDocumentEnv, Value: doc}}
+		}
+		reg.Set("test/cm", registry.Instrumentation{InjectConfig: configmap.InjectConfig{Rules: []configmap.Rule{rule}}})
+	}
+	reader := fake.NewClientBuilder().Build()
+	d := webhookv1.PodCustomDefaulter{Registry: reg, Reader: reader, Mutator: &webhookv1.PodMutator{Cfg: cfg}}
+	c := NewPodStateCollector(reader, reg, cfg)
+	var previous *corev1.Pod
+	for _, doc := range []string{"file_format: '1.2'\n# first", "file_format: '1.2'\n# second", ""} {
+		setDocument(doc)
+		if previous != nil && c.classify(t.Context(), previous).status != StatusPendingRestart {
+			t.Fatal("old pod should need a restart")
+		}
+		pod := testPod("demo", "app", nil, nil, nil)
+		if err := d.Default(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+		want := doc
+		if want == "" {
+			want = cfg.ConfigFile
+		}
+		if got := pod.Annotations["beyla.grafana.com/otel-config"]; got != want {
+			t.Fatalf("admitted document = %q, want %q", got, want)
+		}
+		if got := c.classify(t.Context(), pod).status; got != StatusInstrumented {
+			t.Fatalf("admitted pod classified as %q", got)
+		}
+		previous = pod
+	}
+}
