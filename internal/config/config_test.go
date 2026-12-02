@@ -124,3 +124,19 @@ func TestPodConfigHash(t *testing.T) {
 		assert.NotContains(t, history, v)
 	})
 }
+
+func TestEffectiveAppliesConfigMapAndRuleOverrides(t *testing.T) {
+	base := SDKInject{ImageVolumeRoot: "registry.example/img", ImageVersion: "1"}
+	rule := configmap.RuleConfig{Env: configmap.EnvVars{{Name: JavaExtensionImagesEnv, Value: "registry.example/ext@sha256:abc"}}}
+
+	got := base.Effective(configmap.InjectConfig{ImageVersion: "2"}, rule)
+	if got.ImageVersion != "2" {
+		t.Errorf("ImageVersion=%q, want 2", got.ImageVersion)
+	}
+	if len(got.JavaExtensionImages) != 1 || got.JavaExtensionImages[0] != "registry.example/ext@sha256:abc" {
+		t.Errorf("JavaExtensionImages=%v", got.JavaExtensionImages)
+	}
+	if PodConfigHash(&base, &rule) == PodConfigHash(&got, &rule) {
+		t.Error("hash should differ once the rule's extension images are applied")
+	}
+}

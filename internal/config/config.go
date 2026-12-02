@@ -173,6 +173,14 @@ func (s SDKInject) WithJavaExtensionOverrides(rule configmap.RuleConfig) SDKInje
 	return out
 }
 
+// Effective returns the SDK config actually applied to a pod matched by rule in
+// a ConfigMap carrying cm: the controller defaults with ConfigMap-level and
+// per-rule overrides layered on top. The webhook, the restart controller and the
+// metrics collector must all use it so the hash they compute for a pod agrees.
+func (s SDKInject) Effective(cm configmap.InjectConfig, rule configmap.RuleConfig) SDKInject {
+	return s.WithConfigMapOverrides(cm).WithJavaExtensionOverrides(rule)
+}
+
 // PodConfigHash uses FNV to hash the configuration that is going to be applied to a given Pod.
 // Returns a base32 string that is used to detect configuration changes and decide whether a Pod needs to
 // be restarted.
