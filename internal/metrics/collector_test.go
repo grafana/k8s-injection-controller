@@ -213,3 +213,44 @@ func TestClassifyAdmittedPodAfterRuleConfigChanges(t *testing.T) {
 		previous = pod
 	}
 }
+
+// A rule that overrides the Java extension images must classify a pod stamped
+// with the webhook's hash as instrumented (the webhook hashes the config with
+// the per-rule override applied).
+func TestClassifyPerRuleJavaExtensionImages(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		defaultImgs []string
+		ruleValue   string
+	}{
+		{"rule sets images, default empty", nil, "registry.example/ext@sha256:abc"},
+		{"rule empty disables non-empty default", []string{"registry.example/default@sha256:def"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.SDKInject{ImageVolumeRoot: "registry.example/img", ImageVersion: "1", JavaExtensionImages: tc.defaultImgs}
+			rule := configmap.RuleConfig{Env: configmap.EnvVars{{Name: config.JavaExtensionImagesEnv, Value: tc.ruleValue}}}
+
+			reg := registry.New()
+			reg.Set("test/cm", registry.Instrumentation{InjectConfig: configmap.InjectConfig{
+				Rules: []configmap.Rule{{
+					Selector: configmap.K8sSelector{Namespaces: []services.GlobAttr{services.NewGlob("demo")}},
+					Config:   rule,
+				}},
+			}})
+
+			// What the webhook stamps.
+			webhookCfg, err := cfg.ResolveRule(configmap.InjectConfig{}, rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamped := config.PodConfigHash(&webhookCfg, &rule)
+
+			pod := testPod("demo", "p", []metav1.OwnerReference{deployOwner("hello")}, nil,
+				map[string]string{webhookv1.InjectedAnnotation: stamped})
+			got := NewPodStateCollector(nil, reg, cfg).classify(context.Background(), pod)
+			if got.status != StatusInstrumented {
+				t.Fatalf("status=%q, want %q", got.status, StatusInstrumented)
+			}
+		})
+	}
+}

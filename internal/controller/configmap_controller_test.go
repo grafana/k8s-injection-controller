@@ -134,6 +134,42 @@ func expectAnnotated(ns, depName string) {
 		"deployment %s/%s did not get restartedAt annotation", ns, depName)
 }
 
+// mkDeploymentRS creates a Deployment and a ReplicaSet it controls.
+func mkDeploymentRS(ns, depName, rsName string) *appsv1.ReplicaSet {
+	dep := mkDeployment(ns, depName)
+	ctrlTrue := true
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: rsName, Namespace: ns,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment", Name: dep.Name, UID: dep.UID, Controller: &ctrlTrue,
+			}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "worker"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "worker"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}},
+			},
+		},
+	}
+	Expect(k8sClient.Create(ctx, rs)).To(Succeed())
+	return rs
+}
+
+// expectNotAnnotated asserts the Deployment never receives restartedAt.
+func expectNotAnnotated(ns, depName string) {
+	Consistently(func() string {
+		var d appsv1.Deployment
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: depName}, &d); err != nil {
+			return "get error: " + err.Error()
+		}
+		return d.Spec.Template.Annotations["beyla.grafana.com/restartedAt"]
+	}, 3*time.Second, 100*time.Millisecond).Should(BeEmpty(),
+		"deployment %s/%s was unexpectedly restarted", ns, depName)
+}
+
 // This suite spins up a real apiserver+etcd via envtest and the
 // ConfigMapReconciler against it. envtest has no scheduler or kubelet, so the
 // pods we create stay Pending — but the apiserver still serves the
@@ -290,26 +326,7 @@ var _ = Describe("ConfigMap controller eviction skip cases", func() {
 		const ns = "evict-stale-5"
 		ensureNS(ns)
 
-		dep := mkDeployment(ns, "worker-5")
-		ctrlTrue := true
-
-		rs := &appsv1.ReplicaSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "worker-5-rs", Namespace: ns,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: "apps/v1",
-					Kind:       "Deployment", Name: dep.Name, UID: dep.UID, Controller: &ctrlTrue,
-				}},
-			},
-			Spec: appsv1.ReplicaSetSpec{
-				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "worker"}},
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "worker"}},
-					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}},
-				},
-			},
-		}
-		Expect(k8sClient.Create(ctx, rs)).To(Succeed())
+		rs := mkDeploymentRS(ns, "worker-5", "worker-5-rs")
 
 		mkPod(ns, "worker-5-001", rs, func(p *corev1.Pod) {
 			p.Annotations = map[string]string{
@@ -326,6 +343,48 @@ var _ = Describe("ConfigMap controller eviction skip cases", func() {
 
 		By("asserting the pod is annotated")
 		expectAnnotated(ns, "worker-5")
+	})
+
+	It("does not roll out pods stamped with the per-rule Java extension hash", func() {
+		const ns = "evict-skip-ext-6"
+		ensureNS(ns)
+		rs := mkDeploymentRS(ns, "worker-6", "worker-6-rs")
+
+		// The webhook hashes the config with the rule's extension images applied.
+		rule := configmap.RuleConfig{Env: configmap.EnvVars{{Name: config.JavaExtensionImagesEnv, Value: "registry.example/ext@sha256:abc"}}}
+		effective, err := testSDKConfig.ResolveRule(configmap.InjectConfig{}, rule)
+		Expect(err).NotTo(HaveOccurred())
+		mkPod(ns, "worker-6-001", rs, func(p *corev1.Pod) {
+			p.Annotations = map[string]string{
+				webhookv1.InjectedAnnotation: config.PodConfigHash(&effective, &rule),
+			}
+		})
+
+		mkCM(ns, "cm-6",
+			"rules:\n- k8s_selector:\n    namespaces:\n    - "+ns+"\n  config:\n    env:\n    - name: "+config.JavaExtensionImagesEnv+"\n      value: registry.example/ext@sha256:abc\n",
+			"- namespace: "+ns+"\n  kind: Deployment\n  name: worker-6\n")
+
+		expectNotAnnotated(ns, "worker-6")
+	})
+
+	It("rolls out pods stamped without the per-rule Java extension images", func() {
+		const ns = "evict-stale-ext-7"
+		ensureNS(ns)
+		rs := mkDeploymentRS(ns, "worker-7", "worker-7-rs")
+
+		// Stamped with the hash that ignores the rule's extension images.
+		rule := configmap.RuleConfig{Env: configmap.EnvVars{{Name: config.JavaExtensionImagesEnv, Value: "registry.example/ext@sha256:abc"}}}
+		mkPod(ns, "worker-7-001", rs, func(p *corev1.Pod) {
+			p.Annotations = map[string]string{
+				webhookv1.InjectedAnnotation: config.PodConfigHash(&testSDKConfig, &rule),
+			}
+		})
+
+		mkCM(ns, "cm-7",
+			"rules:\n- k8s_selector:\n    namespaces:\n    - "+ns+"\n  config:\n    env:\n    - name: "+config.JavaExtensionImagesEnv+"\n      value: registry.example/ext@sha256:abc\n",
+			"- namespace: "+ns+"\n  kind: Deployment\n  name: worker-7\n")
+
+		expectAnnotated(ns, "worker-7")
 	})
 
 	It("does not evict pods in a protected namespace even when both gates match", func() {
@@ -364,31 +423,7 @@ var _ = Describe("ConfigMap controller rollout sweep", func() {
 
 	It("patches the Deployment annotation", func() {
 		By("creating a deployment")
-		dep := mkDeployment(ns, depName)
-
-		By("creating a ReplicaSet owned by the Deployment")
-		ctrlTrue := true
-		rs := &appsv1.ReplicaSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      rsName,
-				Namespace: ns,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: "apps/v1",
-					Kind:       "Deployment",
-					UID:        dep.UID,
-					Name:       dep.Name,
-					Controller: &ctrlTrue,
-				}},
-			},
-			Spec: appsv1.ReplicaSetSpec{
-				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "worker"}},
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "worker"}},
-					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}},
-				},
-			},
-		}
-		Expect(k8sClient.Create(ctx, rs)).To(Succeed())
+		rs := mkDeploymentRS(ns, depName, rsName)
 
 		By("creating a Pod owned by the ReplicaSet")
 		mkPod(ns, podName, rs, nil)
@@ -424,29 +459,7 @@ var _ = Describe("ConfigMap controller rollout sweep", func() {
 		ensureNS(uns)
 
 		By("creating an instrumented Deployment/ReplicaSet/Pod")
-		dep := mkDeployment(uns, udep)
-		ctrlTrue := true
-		rs := &appsv1.ReplicaSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      urs,
-				Namespace: uns,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: "apps/v1",
-					Kind:       "Deployment",
-					UID:        dep.UID,
-					Name:       dep.Name,
-					Controller: &ctrlTrue,
-				}},
-			},
-			Spec: appsv1.ReplicaSetSpec{
-				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "worker"}},
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "worker"}},
-					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}},
-				},
-			},
-		}
-		Expect(k8sClient.Create(ctx, rs)).To(Succeed())
+		rs := mkDeploymentRS(uns, udep, urs)
 
 		// The pod carries our inject annotation, marking it as instrumented.
 		mkPod(uns, upod, rs, func(p *corev1.Pod) {

@@ -206,7 +206,10 @@ func (s SDKInject) WithJavaExtensionOverrides(rule configmap.RuleConfig) SDKInje
 // ConfigDocumentEnv carries literal OpenTelemetry YAML on a matched install rule.
 const ConfigDocumentEnv = "OTEL_INJECTOR_CONFIG_DOCUMENT"
 
-// ResolveRule layers ConfigMap and rule overrides on a copy of the defaults.
+// ResolveRule returns the SDK config actually applied to a pod matched by rule in
+// a ConfigMap carrying cm: the controller defaults with ConfigMap-level and
+// per-rule overrides layered on top. The webhook, the restart controller and the
+// metrics collector must all use it so the hash they compute for a pod agrees.
 func (s SDKInject) ResolveRule(cm configmap.InjectConfig, rule configmap.RuleConfig) (SDKInject, error) {
 	effective := s.WithConfigMapOverrides(cm).WithJavaExtensionOverrides(rule)
 	seen := false
