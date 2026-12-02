@@ -203,6 +203,31 @@ func (s SDKInject) WithJavaExtensionOverrides(rule configmap.RuleConfig) SDKInje
 	return out
 }
 
+// ConfigDocumentEnv carries literal OpenTelemetry YAML on a matched install rule.
+const ConfigDocumentEnv = "OTEL_INJECTOR_CONFIG_DOCUMENT"
+
+// ResolveRule layers ConfigMap and rule overrides on a copy of the defaults.
+func (s SDKInject) ResolveRule(cm configmap.InjectConfig, rule configmap.RuleConfig) (SDKInject, error) {
+	effective := s.WithConfigMapOverrides(cm).WithJavaExtensionOverrides(rule)
+	seen := false
+	for _, entry := range rule.Env {
+		if entry.Name != ConfigDocumentEnv {
+			continue
+		}
+		if seen || entry.ValueFrom != nil {
+			return SDKInject{}, fmt.Errorf("%s requires a single literal value", ConfigDocumentEnv)
+		}
+		seen = true
+		if entry.Value != "" {
+			effective.ConfigFile = entry.Value
+			if err := effective.Validate(); err != nil {
+				return SDKInject{}, err
+			}
+		}
+	}
+	return effective, nil
+}
+
 // PodConfigHash uses FNV to hash the configuration that is going to be applied to a given Pod.
 // Returns a base32 string that is used to detect configuration changes and decide whether a Pod needs to
 // be restarted.

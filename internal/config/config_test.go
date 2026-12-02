@@ -152,3 +152,32 @@ func TestValidateConfigFile(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveRuleConfigDocument(t *testing.T) {
+	const first = "file_format: '1.2'\n# first"
+	const second = "file_format: '1.2'\n# second"
+	rule := func(doc string) configmap.RuleConfig {
+		return configmap.RuleConfig{Env: []corev1.EnvVar{{Name: ConfigDocumentEnv, Value: doc}}}
+	}
+	for _, fallback := range []string{"", "file_format: '1.0'"} {
+		base := SDKInject{ConfigFile: fallback}
+		hashes := map[string]bool{}
+		for _, r := range []configmap.RuleConfig{rule(first), rule(second), {}} {
+			cfg, err := base.ResolveRule(configmap.InjectConfig{}, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := fallback
+			if len(r.Env) > 0 {
+				expected = r.Env[0].Value
+			}
+			assert.Equal(t, expected, cfg.ConfigFile)
+			hashes[PodConfigHash(&cfg, &r)] = true
+		}
+		assert.Len(t, hashes, 3)
+	}
+	for _, doc := range []string{"[", "missing: format", strings.Repeat("x", MaxConfigFileBytes+1)} {
+		_, err := (SDKInject{}).ResolveRule(configmap.InjectConfig{}, rule(doc))
+		assert.Error(t, err)
+	}
+}

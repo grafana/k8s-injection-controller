@@ -226,7 +226,7 @@ func (pm *PodMutator) instrumentContainer(meta *metav1.ObjectMeta, c *corev1.Con
 func ruleEnvironmentForSDK(ruleEnv []corev1.EnvVar) []corev1.EnvVar {
 	filtered := slices.Clone(ruleEnv)
 	return slices.DeleteFunc(filtered, func(env corev1.EnvVar) bool {
-		return env.Name == config.JavaExtensionImagesEnv || env.Name == injectorJavaExtensionsEnv
+		return env.Name == config.ConfigDocumentEnv || env.Name == config.JavaExtensionImagesEnv || env.Name == injectorJavaExtensionsEnv
 	})
 }
 

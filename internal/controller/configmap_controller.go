@@ -443,7 +443,11 @@ func (r *ConfigMapReconciler) rolloutMatching(ctx context.Context, targets []res
 					continue
 				}
 				// Pod matches: this is the (re-)instrumentation path.
-				effective := r.DefaultSDKConfig.WithConfigMapOverrides(cfg)
+				effective, err := r.DefaultSDKConfig.ResolveRule(cfg, match.Config)
+				if err != nil {
+					logger.Error(err, "skipping rollout for invalid install rule", "namespace", pod.Namespace, "pod", pod.Name)
+					continue
+				}
 				if effective.ImageVersion == "" {
 					// No SDK config in the default or in the CM override: the
 					// webhook would not mutate, so evicting accomplishes nothing.

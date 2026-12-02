@@ -171,7 +171,10 @@ func (c *PodStateCollector) classify(ctx context.Context, pod *corev1.Pod) class
 		return classification{status: StatusUnmatched, kind: kind, name: name}
 	}
 
-	effective := c.cfg.WithConfigMapOverrides(cfg)
+	effective, err := c.cfg.ResolveRule(cfg, match.Config)
+	if err != nil {
+		return classification{status: StatusSkipped, skipReason: "invalid_config", kind: kind, name: name}
+	}
 	want := config.PodConfigHash(&effective, &match.Config)
 	if webhookv1.IsInstrumentedWithWantedConfig(&pod.Spec, &pod.ObjectMeta, want) {
 		return classification{status: StatusInstrumented, kind: kind, name: name}

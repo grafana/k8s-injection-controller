@@ -12,6 +12,7 @@ import (
 func TestRuleEnvironmentForSDKFiltersOnlyRuleMetadata(t *testing.T) {
 	ruleEnv := []corev1.EnvVar{
 		{Name: "KEEP", Value: "rule"},
+		{Name: config.ConfigDocumentEnv, Value: "file_format: 1.2"},
 		{Name: config.JavaExtensionImagesEnv, Value: "example.test/ext:v1"},
 		{Name: injectorJavaExtensionsEnv, Value: "/configured/path"},
 	}

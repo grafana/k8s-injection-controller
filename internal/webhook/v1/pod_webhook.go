@@ -115,7 +115,12 @@ func (d *PodCustomDefaulter) Default(ctx context.Context, obj *corev1.Pod) error
 	// overridden) SDK config and the matched rule, and both the config-skew check
 	// and the annotation we stamp need it.
 	mutator := *d.Mutator
-	mutator.Cfg = mutator.Cfg.WithConfigMapOverrides(cmCfg).WithJavaExtensionOverrides(rule.Config)
+	effective, err := mutator.Cfg.ResolveRule(cmCfg, rule.Config)
+	if err != nil {
+		addAdmissionWarnings(ctx, obj, []string{"Skipping instrumentation: " + err.Error()})
+		return nil
+	}
+	mutator.Cfg = effective
 	if len(mutator.Cfg.JavaExtensionImages) > 0 && mutator.Cfg.InjectionMode != config.InjectionModeImage {
 		addAdmissionWarnings(ctx, obj, []string{"Java extension images will not be injected: image injection mode (Kubernetes 1.35+) is required"})
 	}
