@@ -16,7 +16,7 @@ require (
 	go.opentelemetry.io/obi v1.0.0
 	go.opentelemetry.io/otel v1.47.0
 	gopkg.in/yaml.v3 v3.0.1
-	helm.sh/helm/v3 v3.22.1
+	helm.sh/helm/v3 v3.22.2
 	k8s.io/api v0.37.2
 	k8s.io/apimachinery v0.37.2
 	k8s.io/client-go v0.37.2
