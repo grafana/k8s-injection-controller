@@ -1,4 +1,4 @@
-FROM python:3.14.10-alpine@sha256:0d239dfb0c2f8baf78e6b8276b9eb43e9b43dd8619d634c72e3d17b63ef4bf14
+FROM python:3.15.2-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
