@@ -4,7 +4,7 @@ COPY NativeHttpServer.java .
 RUN javac NativeHttpServer.java && \
     native-image --no-fallback -o nativehttpserver NativeHttpServer
 
-FROM debian:13.5-slim@sha256:4e401d95de7083948053197a9c3913343cd06b706bf15eb6a0c3ccd26f436a0e
+FROM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 WORKDIR /app
 COPY --from=build /app/nativehttpserver .
 CMD ["./nativehttpserver"]

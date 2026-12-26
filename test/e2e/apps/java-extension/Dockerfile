@@ -1,4 +1,4 @@
-FROM eclipse-temurin:25.0.3_9-jdk@sha256:dfc0093e3dbf43dae57827111c6e374f5b44fac19a9451584b2b336b81474d64 AS build
+FROM eclipse-temurin:25.0.5.1_2-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS build
 WORKDIR /app
 
 ARG OTEL_JAVA_AGENT_EXTENSION_API_VERSION=2.32.0-alpha
@@ -21,7 +21,7 @@ RUN javac SimpleHttpServer.java && \
       /app/extensions/META-INF/services/ && \
     jar --create --file /app/java-extension.jar -C /app/extensions .
 
-FROM eclipse-temurin:25.0.3_9-jre@sha256:7ea65de6187ad8fbcc0ad155950c38664a7371148bb3ccf1ec1e1b286b44ad08
+FROM eclipse-temurin:25.0.5.1_2-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
 WORKDIR /app
 RUN mkdir -p /__otel_java_extensions__
 COPY --from=build /app/*.class .
